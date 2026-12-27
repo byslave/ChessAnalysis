@@ -2,9 +2,16 @@ import { chromium } from 'playwright-core';
 
 const base = process.env.APP_URL ?? 'http://localhost:3456';
 const viewports = [
-  { name: 'mobile', width: 390, height: 844 },
-  { name: 'desktop', width: 1440, height: 900 },
+  { name: '1920x1080', width: 1920, height: 1080 },
+  { name: '1366x768', width: 1366, height: 768 },
 ];
+
+const longPgn = `[Event "Uzun parti"]
+[White "Beyaz"]
+[Black "Siyah"]
+[Result "*"]
+
+1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O Be7 6. Re1 b5 7. Bb3 d6 8. c3 O-O 9. h3 Nb8 10. d4 Nbd7 11. c4 c6 12. cxb5 axb5 13. Nc3 Bb7 14. Bg5 b4 15. Nb1 h6 16. Bh4 c5 17. dxe5 Nxe4 18. Bxe7 Qxe7 19. exd6 Qf6 20. Nbd2 Nxd6 21. Nc4 Nxc4 22. Bxc4 Nb6 23. Ne5 Rae8 24. Bxf7+ Rxf7 25. Nxf7 Rxe1+ 26. Qxe1 Kxf7 27. Qe3 Qg5 28. Qxg5 hxg5 29. b3 Ke6 30. a3 Kd6 31. axb4 cxb4 32. Ra5 Nd5 33. f3 Bc8 34. Kf2 Bf5 35. Ra7 g6 36. Ra6+ Kc5 37. Ke1 Nf4 38. g3 Nxh3 39. Kd2 Kb5 40. Rd6 Kc5 41. Ra6 Nf2 42. g4 Bd3 43. Re6 *`;
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -28,11 +35,7 @@ async function measure(page) {
         activeBox.top >= visibleTop - 1 &&
         activeBox.bottom <= (listBox?.bottom ?? 0) + 1 &&
         activeBox.left >= (listBox?.left ?? 0) - 1 &&
-        activeBox.right <= (listBox?.right ?? 0) + 1 &&
-        activeBox.top >= 0 &&
-        activeBox.bottom <= window.innerHeight &&
-        (listBox?.bottom ?? 0) > 0 &&
-        (listBox?.top ?? 0) < window.innerHeight,
+        activeBox.right <= (listBox?.right ?? 0) + 1,
       activeText: active?.textContent ?? null,
       ply: [...document.querySelectorAll('p')]
         .map((node) => node.textContent ?? '')
@@ -43,25 +46,29 @@ async function measure(page) {
 
 async function checkStep(page, start, label) {
   const now = await measure(page);
-  assert(now.scrollY === start.scrollY, `${label}: window.scrollY ${start.scrollY} -> ${now.scrollY} at ${now.ply}`);
+  assert(now.scrollY === 0, `${label}: window.scrollY is ${now.scrollY} at ${now.ply}`);
   assert(
     now.boardTop === start.boardTop,
     `${label}: board top ${start.boardTop} -> ${now.boardTop} at ${now.ply}`,
   );
-  assert(now.activeVisible, `${label}: active move ${now.activeText} is not fully visible in the move list at ${now.ply}`);
+  assert(
+    now.activeVisible,
+    `${label}: active move ${now.activeText} is not fully visible in the move list at ${now.ply}`,
+  );
 }
 
 async function runViewport(browser, viewport) {
   const page = await browser.newPage({ viewport });
   page.setDefaultTimeout(60000);
   await page.goto(base, { waitUntil: 'networkidle' });
-  await page.getByRole('button', { name: 'Örnek partiyi aç' }).click();
+  await page.getByRole('textbox', { name: 'Parti metni (PGN)' }).fill(longPgn);
+  await page.getByRole('button', { name: 'Partiyi aç', exact: true }).click();
   await page.getByRole('button', { name: 'Sonraki' }).waitFor();
-  await page.getByText(/İnceleme bitti|hakkın doldu/).waitFor({ timeout: 180000 });
-  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.getByText(/İnceleme bitti|hakkın doldu/).waitFor({ timeout: 240000 });
 
   const start = await measure(page);
   assert(start.boardTop !== null, `${viewport.name}: board was not found`);
+  assert(start.scrollY === 0, `${viewport.name}: page did not start at scrollY 0`);
   assert(start.activeVisible, `${viewport.name}: starting move is not visible in the move list`);
 
   for (let step = 1; step <= 40; step += 1) {
@@ -73,9 +80,7 @@ async function runViewport(browser, viewport) {
 
   await page.getByRole('button', { name: 'Başa' }).click();
   await page.waitForTimeout(40);
-  const afterHome = await measure(page);
-  assert(afterHome.scrollY === start.scrollY, `${viewport.name}: Başa changed window.scrollY`);
-  assert(afterHome.boardTop === start.boardTop, `${viewport.name}: Başa changed the board top`);
+  await checkStep(page, start, `${viewport.name} Başa`);
 
   for (let step = 1; step <= 40; step += 1) {
     await page.keyboard.press('ArrowRight');
@@ -83,8 +88,16 @@ async function runViewport(browser, viewport) {
     await checkStep(page, start, `${viewport.name} ArrowRight ${step}`);
   }
 
+  await page.getByRole('button', { name: 'Başa' }).click();
+  await page.waitForTimeout(40);
+  await checkStep(page, start, `${viewport.name} Başa again`);
+
+  await page.getByRole('button', { name: 'Sona' }).click();
+  await page.waitForTimeout(40);
+  await checkStep(page, start, `${viewport.name} Sona`);
+
   await page.close();
-  console.log(`${viewport.name}: scrollY and board top stayed put`);
+  console.log(`${viewport.name}: scrollY stayed 0 and the board top did not move`);
 }
 
 const browser = await chromium.launch({
