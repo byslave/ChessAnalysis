@@ -2,8 +2,9 @@ import { chromium } from 'playwright-core';
 
 const base = process.env.APP_URL ?? 'http://localhost:3456';
 const viewports = [
-  { name: '1920x1080', width: 1920, height: 1080 },
-  { name: '1366x768', width: 1366, height: 768 },
+  { name: '1920x1080', width: 1920, height: 1080, phone: false },
+  { name: '1366x768', width: 1366, height: 768, phone: false },
+  { name: '390x844', width: 390, height: 844, phone: true },
 ];
 
 const longPgn = `[Event "Uzun parti"]
@@ -27,6 +28,10 @@ async function measure(page) {
     const header = list?.querySelector('.sticky');
     const headerBox = header?.getBoundingClientRect();
     const visibleTop = Math.max(listBox?.top ?? 0, headerBox?.bottom ?? listBox?.top ?? 0);
+    const plyText = [...document.querySelectorAll('p')]
+      .map((node) => node.textContent ?? '')
+      .find((text) => /^\d+ \/ \d+$/.test(text.trim()));
+    const [ply, total] = (plyText ?? '0 / 0').split('/').map((part) => Number(part.trim()));
     return {
       scrollY: window.scrollY,
       boardTop: board?.getBoundingClientRect().top ?? null,
@@ -37,24 +42,25 @@ async function measure(page) {
         activeBox.left >= (listBox?.left ?? 0) - 1 &&
         activeBox.right <= (listBox?.right ?? 0) + 1,
       activeText: active?.textContent ?? null,
-      ply: [...document.querySelectorAll('p')]
-        .map((node) => node.textContent ?? '')
-        .find((text) => /^\d+ \/ \d+$/.test(text.trim())),
+      ply,
+      total,
+      plyText,
     };
   });
 }
 
 async function checkStep(page, start, label) {
   const now = await measure(page);
-  assert(now.scrollY === 0, `${label}: window.scrollY is ${now.scrollY} at ${now.ply}`);
+  assert(now.scrollY === 0, `${label}: window.scrollY is ${now.scrollY} at ${now.plyText}`);
   assert(
     now.boardTop === start.boardTop,
-    `${label}: board top ${start.boardTop} -> ${now.boardTop} at ${now.ply}`,
+    `${label}: board top ${start.boardTop} -> ${now.boardTop} at ${now.plyText}`,
   );
   assert(
     now.activeVisible,
-    `${label}: active move ${now.activeText} is not fully visible in the move list at ${now.ply}`,
+    `${label}: active move ${now.activeText} is not fully visible in the move list at ${now.plyText}`,
   );
+  return now;
 }
 
 async function runViewport(browser, viewport) {
@@ -65,39 +71,41 @@ async function runViewport(browser, viewport) {
   await page.getByRole('button', { name: 'Partiyi aç', exact: true }).click();
   await page.getByRole('button', { name: 'Sonraki' }).waitFor();
   await page.getByText(/İnceleme bitti|hakkın doldu/).waitFor({ timeout: 240000 });
+  const limited = await page.getByText(/hakkın doldu/).count();
+  assert(limited === 0, `${viewport.name}: analysis stopped because the daily limit was reached`);
 
   const start = await measure(page);
+  assert(start.total >= 40, `${viewport.name}: game has only ${start.total} plies`);
   assert(start.boardTop !== null, `${viewport.name}: board was not found`);
   assert(start.scrollY === 0, `${viewport.name}: page did not start at scrollY 0`);
   assert(start.activeVisible, `${viewport.name}: starting move is not visible in the move list`);
 
-  for (let step = 1; step <= 40; step += 1) {
+  let steps = 0;
+  while (true) {
     const next = page.getByRole('button', { name: 'Sonraki' });
-    if (!(await next.isDisabled())) await next.click();
-    await page.waitForTimeout(40);
-    await checkStep(page, start, `${viewport.name} Sonraki ${step}`);
+    if (await next.isDisabled()) break;
+    await next.click();
+    steps += 1;
+    await page.waitForTimeout(30);
+    await checkStep(page, start, `${viewport.name} Sonraki ${steps}`);
+  }
+  const end = await measure(page);
+  assert(end.ply === end.total, `${viewport.name}: Sonraki stopped at ${end.plyText}`);
+
+  let back = 0;
+  while (true) {
+    const now = await measure(page);
+    if (now.ply === 0) break;
+    await page.keyboard.press('ArrowLeft');
+    back += 1;
+    await page.waitForTimeout(30);
+    await checkStep(page, start, `${viewport.name} ArrowLeft ${back}`);
   }
 
-  await page.getByRole('button', { name: 'Başa' }).click();
-  await page.waitForTimeout(40);
-  await checkStep(page, start, `${viewport.name} Başa`);
-
-  for (let step = 1; step <= 40; step += 1) {
-    await page.keyboard.press('ArrowRight');
-    await page.waitForTimeout(40);
-    await checkStep(page, start, `${viewport.name} ArrowRight ${step}`);
-  }
-
-  await page.getByRole('button', { name: 'Başa' }).click();
-  await page.waitForTimeout(40);
-  await checkStep(page, start, `${viewport.name} Başa again`);
-
-  await page.getByRole('button', { name: 'Sona' }).click();
-  await page.waitForTimeout(40);
-  await checkStep(page, start, `${viewport.name} Sona`);
-
+  console.log(
+    `${viewport.name}: ${steps} Sonraki and ${back} ArrowLeft steps, scrollY stayed 0, board top ${start.boardTop}, active move stayed visible`,
+  );
   await page.close();
-  console.log(`${viewport.name}: scrollY stayed 0 and the board top did not move`);
 }
 
 const browser = await chromium.launch({
@@ -110,6 +118,7 @@ try {
   for (const viewport of viewports) {
     await runViewport(browser, viewport);
   }
+  console.log('acceptance passed');
 } finally {
   await browser.close();
 }
